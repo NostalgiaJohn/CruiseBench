@@ -1,0 +1,28 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Raw N-CMAPSS data is not redistributed.
+/database/
+/dataset/*.h5
+/dataset/N-CMAPSS_*.h5
+N-CMAPSS_*.h5
+
+# Keep the derived cruise-mask artifact.
+!/dataset/cruise_mask/
+!/dataset/cruise_mask/README.md
+!/dataset/cruise_mask/common_altitude_cruise_mask.h5
+
+# Runtime outputs.
+/logs/
+/CruisingBench-S10-logs/
+/accelerate-config/
+/plots/
+/runs/
+*.pt
+*.pth
+*.ckpt

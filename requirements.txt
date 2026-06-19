@@ -1,0 +1,9 @@
+customtkinter
+h5py
+matplotlib
+numpy
+pandas
+pillow
+scikit-learn
+torch
+tqdm
