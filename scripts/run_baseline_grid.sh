@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Launch the lightweight CruiseBench W256-S10 baseline grid.
-# Defaults reproduce the main CruiseBench-eta5-W256-S10 setting with five
-# random-seed repeats. Use ETA_PERCENT=0 or ETA_PERCENT=10 for cap variants.
+# Launch the full Accelerate/TensorBoard CruiseBench W256-S10 baseline grid.
+# Defaults target CruiseBench-eta5-W256-S10 with five random-seed repeats.
 
 ETA_PERCENT="${ETA_PERCENT:-${1:-5}}"
 if [[ $# -gt 0 ]]; then
@@ -30,10 +29,11 @@ case "${ETA_PERCENT}" in
 esac
 
 WORK_DIR="${WORK_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-PYTHON="${PYTHON:-python}"
 DATA_FOLDER="${DATA_FOLDER:-${WORK_DIR}/database}"
 MASK_PATH="${MASK_PATH:-${WORK_DIR}/dataset/cruise_mask/common_altitude_cruise_mask.h5}"
 LOG_DIR="${LOG_DIR:-${WORK_DIR}/logs/${ETA_LABEL}}"
+CONFIG_DIR="${CONFIG_DIR:-${WORK_DIR}/accelerate-config}"
+CONFIG_FILE="${CONFIG_FILE:-${CONFIG_DIR}/default_config.yaml}"
 
 WINDOW_SIZE="${WINDOW_SIZE:-256}"
 STRIDE="${STRIDE:-10}"
@@ -45,7 +45,6 @@ TRAIN_BATCH_SIZE="${TRAIN_BATCH_SIZE:-512}"
 TEST_BATCH_SIZE="${TEST_BATCH_SIZE:-512}"
 LEARNING_RATE="${LEARNING_RATE:-3e-4}"
 WEIGHT_DECAY="${WEIGHT_DECAY:-0.01}"
-DEVICE="${DEVICE:-auto}"
 NUM_WORKERS="${NUM_WORKERS:-2}"
 
 ALL_CHANNELS="${ALL_CHANNELS:-18}"
@@ -68,6 +67,17 @@ SCHEDULER_NAME="${SCHEDULER_NAME:-None}"
 WARMUP_EPOCHS="${WARMUP_EPOCHS:-5}"
 MIN_LR="${MIN_LR:-1e-5}"
 
+# Safe portable defaults: one process and no mixed precision. Override these
+# for multi-GPU reproduction, for example:
+# ACCELERATE_DISTRIBUTED_TYPE=MULTI_GPU ACCELERATE_GPU_IDS=0,1,2 ACCELERATE_NUM_PROCESSES=3 bash scripts/run_eta5_baselines.sh
+ACCELERATE_DISTRIBUTED_TYPE="${ACCELERATE_DISTRIBUTED_TYPE:-NO}"
+ACCELERATE_GPU_IDS="${ACCELERATE_GPU_IDS:-0}"
+ACCELERATE_NUM_PROCESSES="${ACCELERATE_NUM_PROCESSES:-1}"
+ACCELERATE_MIXED_PRECISION="${ACCELERATE_MIXED_PRECISION:-no}"
+ACCELERATE_DYNAMO_BACKEND="${ACCELERATE_DYNAMO_BACKEND:-NO}"
+ACCELERATE_USE_CPU="${ACCELERATE_USE_CPU:-false}"
+ACCELERATE_MAIN_PROCESS_PORT="${ACCELERATE_MAIN_PROCESS_PORT:-null}"
+
 MODELS="${MODELS:-LSTM GRU TCN TSMixer}"
 DATASET_CHOICES="${DATASET_CHOICES:-0 1 2 3 4 5 6 7 8}"
 read -r -a SELECTED_MODELS <<< "${MODELS}"
@@ -81,11 +91,32 @@ fi
 DATASET_LABELS=(DS01-005 DS02-006 DS03-012 DS04 DS05 DS06 DS07 DS08a-009 DS08c-008)
 
 mkdir -p "${LOG_DIR}"
+mkdir -p "${CONFIG_DIR}"
+
+cat > "${CONFIG_FILE}" <<EOF
+compute_environment: LOCAL_MACHINE
+distributed_type: "${ACCELERATE_DISTRIBUTED_TYPE}"
+downcast_bf16: 'no'
+gpu_ids: '${ACCELERATE_GPU_IDS}'
+machine_rank: 0
+main_process_ip: null
+main_process_port: ${ACCELERATE_MAIN_PROCESS_PORT}
+main_training_function: main
+mixed_precision: '${ACCELERATE_MIXED_PRECISION}'
+num_machines: 1
+num_processes: ${ACCELERATE_NUM_PROCESSES}
+rdzv_backend: static
+same_network: true
+tpu_use_cluster: false
+tpu_use_sudo: false
+use_cpu: ${ACCELERATE_USE_CPU}
+dynamo_backend: '${ACCELERATE_DYNAMO_BACKEND}'
+EOF
 
 echo "CruiseBench setting: ${ETA_LABEL}, W${WINDOW_SIZE}, S${STRIDE}"
 echo "Runs per model/dataset: ${RUNS_PER_MODEL}"
-echo "Device: ${DEVICE}"
-echo "Logs: ${LOG_DIR}"
+echo "Accelerate config written to ${CONFIG_FILE}:"
+cat "${CONFIG_FILE}"
 echo "---------------------------------"
 
 for run_idx in $(seq 1 "${RUNS_PER_MODEL}"); do
@@ -108,7 +139,8 @@ for run_idx in $(seq 1 "${RUNS_PER_MODEL}"); do
       echo "Running: repeat=${run_idx}/${RUNS_PER_MODEL}, eta=${ETA_PERCENT}, model=${model}, dataset=${dataset_label}, max_rul=${max_rul}"
       echo "====================================================="
 
-      "${PYTHON}" "${WORK_DIR}/main.py" \
+      accelerate launch --config_file "${CONFIG_FILE}" \
+        "${WORK_DIR}/main.py" \
         --data_folder "${DATA_FOLDER}" \
         --dataset_choice "${dataset_choice}" \
         --cruise_mask_path "${MASK_PATH}" \
@@ -139,7 +171,6 @@ for run_idx in $(seq 1 "${RUNS_PER_MODEL}"); do
         --scheduler_name "${SCHEDULER_NAME}" \
         --warmup_epochs "${WARMUP_EPOCHS}" \
         --min_lr "${MIN_LR}" \
-        --device "${DEVICE}" \
         --num_workers "${NUM_WORKERS}" \
         --run_name "${run_name}" \
         --logging_dir "${LOG_DIR}"

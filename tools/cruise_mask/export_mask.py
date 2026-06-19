@@ -1,4 +1,4 @@
-"""Export CruiseBench common-altitude cruise intervals to HDF5."""
+"""Export CPM-N-CMAPSS common-altitude cruising-period intervals to HDF5."""
 
 import argparse
 from datetime import datetime
@@ -113,7 +113,7 @@ def summarize_frame(dataset_name: str, split: str, df) -> list[np.ndarray]:
 
 
 def write_hdf5(output_path: Path, cycle_rows, skipped_rows, dataset_dir) -> None:
-    """Write mask intervals and detector metadata."""
+    """Write mask intervals and common-altitude method metadata."""
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     cycles = np.asarray(cycle_rows, dtype=CYCLE_DTYPE)
@@ -134,14 +134,14 @@ def write_hdf5(output_path: Path, cycle_rows, skipped_rows, dataset_dir) -> None
 
         cycle_dset = hdf.create_dataset("cycles", data=cycles, compression="gzip", shuffle=True)
         cycle_dset.attrs["description"] = (
-            "One row per dataset/split/unit/cycle with the detected common-altitude cruise interval."
+            "One row per dataset/split/unit/cycle with the accepted cruising-period interval."
         )
         hdf.create_dataset("cycle_columns", data=np.asarray(CYCLE_DTYPE.names, dtype="S64"))
         hdf.create_dataset("skipped", data=skipped, compression="gzip", shuffle=True)
 
 
 def export_mask(dataset_dir, output_path, selected, split) -> Path:
-    """Export the common-altitude mask for selected datasets and splits."""
+    """Export the CPM-N-CMAPSS mask for selected datasets and splits."""
 
     cycle_rows = []
     skipped_rows = []
@@ -158,8 +158,8 @@ def export_mask(dataset_dir, output_path, selected, split) -> Path:
                 continue
 
             rows = summarize_frame(name, split_name, df)
-            detected = sum(int(row["detected"]) for row in rows)
-            print(f"  Detected {detected}/{len(rows)} cycles.")
+            accepted = sum(int(row["detected"]) for row in rows)
+            print(f"  Accepted {accepted}/{len(rows)} cycles.")
             cycle_rows.extend(rows)
 
     write_hdf5(Path(output_path), cycle_rows, skipped_rows, dataset_dir)
@@ -167,7 +167,7 @@ def export_mask(dataset_dir, output_path, selected, split) -> Path:
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Export the CruiseBench common-altitude cruise mask.")
+    parser = argparse.ArgumentParser(description="Export the CPM-N-CMAPSS common-altitude mask.")
     parser.add_argument("--dataset-dir", default="database")
     parser.add_argument("--dataset", action="append", help="Dataset label, stem, or filename. Repeat as needed.")
     parser.add_argument("--split", choices=["dev", "test", "both"], default="both")

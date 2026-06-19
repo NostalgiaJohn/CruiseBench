@@ -1,17 +1,14 @@
-from __future__ import annotations
-
 from argparse import ArgumentParser, Namespace
-import csv
-import json
 from pathlib import Path
-import random
 
+import accelerate
 import numpy as np
 import torch
 from tqdm import tqdm
 
-from data_load import DEFAULT_CRUISE_MASK_PATH, Data_Loader
+from data_load import Data_Loader
 from models import GRU, LSTM, TCN, TSMixer, MODEL_CHOICES, PARAM_INIT_CHOICES
+from tracker import MyCustomTracker
 
 
 DATASET_LIST = [
@@ -120,78 +117,14 @@ def saxena_asymmetric_score(predictions: torch.Tensor, targets: torch.Tensor) ->
     return torch.sum(torch.exp(alpha * torch.abs(delta)) - 1.0)
 
 
-def set_seed(seed: int) -> None:
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-
-
-def choose_device(device_name: str) -> torch.device:
-    if device_name == "auto":
-        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    device = torch.device(device_name)
-    if device.type == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("CUDA was requested, but torch.cuda.is_available() is false.")
-    return device
-
-
-def serializable_args(args: Namespace) -> dict:
-    result = {}
-    for key, value in vars(args).items():
-        if isinstance(value, Path):
-            result[key] = str(value)
-        elif isinstance(value, torch.device):
-            result[key] = str(value)
-        elif isinstance(value, (str, int, float, bool)) or value is None:
-            result[key] = value
-        else:
-            result[key] = str(value)
-    return result
-
-
-class CsvRunLogger:
-    """Write simple reusable run artifacts without TensorBoard."""
-
-    def __init__(self, run_name: str, logging_dir: str | Path) -> None:
-        self.run_dir = Path(logging_dir) / run_name
-        self.run_dir.mkdir(parents=True, exist_ok=True)
-        self.metrics_path = self.run_dir / "metrics.csv"
-        self._header_written = self.metrics_path.exists() and self.metrics_path.stat().st_size > 0
-
-    def save_arguments(self, args: Namespace) -> None:
-        with (self.run_dir / "arguments.json").open("w", encoding="utf-8") as file:
-            json.dump(serializable_args(args), file, indent=2, sort_keys=True)
-
-    def save_model_summary(self, model: torch.nn.Module) -> None:
-        total_params = sum(parameter.numel() for parameter in model.parameters())
-        trainable_params = sum(parameter.numel() for parameter in model.parameters() if parameter.requires_grad)
-        summary = [
-            str(model),
-            "",
-            f"Total parameters: {total_params}",
-            f"Trainable parameters: {trainable_params}",
-        ]
-        (self.run_dir / "model.txt").write_text("\n".join(summary), encoding="utf-8")
-
-    def log_metrics(self, metrics: dict) -> None:
-        fieldnames = ["epoch", "train_loss", "test_rmse", "test_saxena_score"]
-        with self.metrics_path.open("a", newline="", encoding="utf-8") as file:
-            writer = csv.DictWriter(file, fieldnames=fieldnames)
-            if not self._header_written:
-                writer.writeheader()
-                self._header_written = True
-            writer.writerow({name: metrics.get(name, "") for name in fieldnames})
-
-
 class Processor:
-    """Owns one dataset/model training run."""
+    """Owns one dataset/model training run using Accelerate."""
 
     def __init__(self, args: Namespace) -> None:
         self.args = args
-        self.device = args.device
-        self.criterion = torch.nn.MSELoss()
+        self.accelerator = args.accelerator
+        self.tracker = args.tracker
+        self.criterion = args.criterion
         self.dataset_name = args.dataset_name
 
         data = Data_Loader(
@@ -203,71 +136,79 @@ class Processor:
             num_workers=args.num_workers,
         )
 
-        pin_memory = self.device.type == "cuda"
-        self.train_dataloader = data.getTrainDataloader(
-            batch_size=args.train_batch_size,
-            shuffled=True,
-            memory_pinned=pin_memory,
+        self.model, self.optimizer, self.train_dataloader, self.test_dataloader, self.scheduler = (
+            self.accelerator.prepare(
+                args.model,
+                args.optimizer,
+                data.getTrainDataloader(
+                    batch_size=args.train_batch_size,
+                    shuffled=True,
+                    memory_pinned=True,
+                ),
+                data.getTestDataloader(
+                    batch_size=args.test_batch_size,
+                    shuffled=False,
+                    memory_pinned=True,
+                ),
+                args.scheduler,
+            )
         )
-        self.test_dataloader = data.getTestDataloader(
-            batch_size=args.test_batch_size,
-            shuffled=False,
-            memory_pinned=pin_memory,
-        )
-        self.model = args.model.to(self.device)
-        self.optimizer = args.optimizer
-        self.scheduler = args.scheduler
-        self.logger = args.logger
 
     def train(self) -> None:
-        epoch_bar = tqdm(range(self.args.num_epochs), desc="Epochs", ncols=90)
+        epoch_bar = tqdm(
+            range(self.args.num_epochs),
+            desc="Epochs",
+            disable=not self.accelerator.is_main_process,
+            ncols=90,
+        )
         for epoch in epoch_bar:
             self.model.train()
             total_loss = 0.0
 
-            batch_bar = tqdm(self.train_dataloader, desc="  Training", ncols=90, leave=False)
+            batch_bar = tqdm(
+                self.train_dataloader,
+                desc="  Training",
+                disable=not self.accelerator.is_main_process,
+                ncols=90,
+                leave=False,
+            )
             for samples, labels in batch_bar:
-                samples = samples.to(self.device, non_blocking=True)
-                labels = labels.to(self.device, non_blocking=True)
-
                 outputs = self.model(samples)
                 loss = self.criterion(outputs, labels)
-                total_loss += loss.detach().float().item()
+                total_loss += loss.detach().float()
 
-                loss.backward()
+                self.accelerator.backward(loss)
                 self.optimizer.step()
-                self.optimizer.zero_grad(set_to_none=True)
-                batch_bar.set_postfix(loss=f"{loss.item():.4f}")
+                self.optimizer.zero_grad()
+
+                if self.accelerator.is_main_process:
+                    batch_bar.set_postfix(loss=f"{loss.item():.4f}")
 
             self.scheduler.step()
             avg_train_loss = total_loss / len(self.train_dataloader)
-            test_rmse, test_saxena_score = self.evaluate()
-            self.logger.log_metrics(
-                {
-                    "epoch": epoch + 1,
-                    "train_loss": avg_train_loss,
-                    "test_rmse": test_rmse,
-                    "test_saxena_score": test_saxena_score,
-                }
-            )
-            epoch_bar.set_postfix(train_loss=f"{avg_train_loss:.4f}", test_rmse=f"{test_rmse:.4f}")
-            tqdm.write(
-                f"Epoch {epoch + 1} | Train loss: {avg_train_loss:.4f} | "
-                f"Test RMSE: {test_rmse:.4f} | Saxena score: {test_saxena_score:.4f}"
-            )
+            self.tracker.log({f"{self.dataset_name}_train_loss": avg_train_loss.item()}, step=epoch + 1)
+            if self.accelerator.is_main_process:
+                epoch_bar.set_postfix(avg_train_loss=f"{avg_train_loss:.4f}")
 
-    def evaluate(self) -> tuple[float, float]:
+            self.evaluate(epoch)
+
+    def evaluate(self, epoch: int) -> None:
         self.model.eval()
         total_squared_error = 0.0
         total_saxena_score = 0.0
         total_numel = 0
 
-        eval_bar = tqdm(self.test_dataloader, desc="  Evaluating", leave=False, ncols=90)
+        eval_bar = tqdm(
+            self.test_dataloader,
+            desc="  Evaluating",
+            leave=False,
+            disable=not self.accelerator.is_main_process,
+            ncols=90,
+        )
         with torch.no_grad():
             for samples, labels in eval_bar:
-                samples = samples.to(self.device, non_blocking=True)
-                labels = labels.to(self.device, non_blocking=True)
                 outputs = self.model(samples)
+                outputs, labels = self.accelerator.gather_for_metrics((outputs, labels))
 
                 mse = self.criterion(outputs, labels)
                 batch_saxena_score = saxena_asymmetric_score(outputs, labels)
@@ -275,48 +216,73 @@ class Processor:
                 total_squared_error += mse.detach().float().item() * numel
                 total_saxena_score += batch_saxena_score.detach().float().item()
                 total_numel += numel
-                eval_bar.set_postfix(rmse=f"{np.sqrt(mse.item()):.4f}")
 
-        return float(np.sqrt(total_squared_error / total_numel)), float(total_saxena_score)
+                if self.accelerator.is_main_process:
+                    eval_bar.set_postfix(rmse=f"{np.sqrt(mse.item()):.4f}")
+
+        rmse = float(np.sqrt(total_squared_error / total_numel))
+        saxena_score = float(total_saxena_score)
+        self.tracker.log(
+            {
+                f"{self.dataset_name}_test_rmse": rmse,
+                f"{self.dataset_name}_test_saxena_score": saxena_score,
+            },
+            step=epoch + 1,
+        )
+        if self.accelerator.is_main_process:
+            tqdm.write(f"Epoch {epoch + 1} | Test RMSE: {rmse:.4f} | Saxena score: {saxena_score:.4f}")
 
 
 def main(args: Namespace) -> None:
-    if args.seed == -1:
+    ddp_kwargs = accelerate.utils.DistributedDataParallelKwargs(find_unused_parameters=False)
+    args.tracker = MyCustomTracker(run_name=args.run_name, logging_dir=args.logging_dir)
+    args.accelerator = accelerate.Accelerator(log_with=args.tracker, kwargs_handlers=[ddp_kwargs])
+
+    if args.seed == -1 and args.accelerator.is_main_process:
         args.seed = int(np.random.randint(0, 10000))
         print(f"No seed provided (-1). Using seed={args.seed}")
-    set_seed(args.seed)
+
+    seed_box = [args.seed]
+    accelerate.utils.broadcast_object_list(seed_box, from_process=0)
+    args.seed = seed_box[0]
+    accelerate.utils.set_seed(args.seed)
 
     args.dataset_name = DATASET_LIST[args.dataset_choice]
     args.data_path = Path(args.data_folder) / f"{args.dataset_name}.h5"
     if not args.data_path.exists():
         raise FileNotFoundError(f"Dataset file not found: {args.data_path}")
+    args.cruise_mask_path = Path(args.cruise_mask_path) if args.cruise_mask_path else None
 
-    args.cruise_mask_path = Path(args.cruise_mask_path) if args.cruise_mask_path else DEFAULT_CRUISE_MASK_PATH
-    args.device = choose_device(args.device)
     args.model = build_model(args)
     args.optimizer = build_optimizer(args)
     args.scheduler = build_scheduler(args)
-    args.logger = CsvRunLogger(run_name=args.run_name, logging_dir=args.logging_dir)
-    args.logger.save_arguments(args)
-    args.logger.save_model_summary(args.model)
+    args.criterion = torch.nn.MSELoss()
 
-    print(f"Dataset: {args.dataset_name}")
-    print(f"Device: {args.device}")
-    print(f"Logging to: {args.logger.run_dir}")
+    args.tracker.log({"Model Architecture": args.model}, step=0)
+    args.tracker.log({"Arguments": args}, step=0)
 
     processor = Processor(args)
     processor.train()
 
+    args.accelerator.wait_for_everyone()
+    args.accelerator.free_memory()
+    args.accelerator.end_training()
+    if args.accelerator.is_main_process:
+        args.tracker.close()
+        print("Training complete. TensorBoard logs saved to:", args.tracker.logging_dir)
+
 
 def parse_args() -> Namespace:
-    parser = ArgumentParser(description="Train CruiseBench eta5 W256-S10 baselines on common-altitude cruise windows.")
+    parser = ArgumentParser(
+        description="Train CruiseBench-eta5-W256-S10 baselines on CPM-N-CMAPSS with Accelerate."
+    )
 
     parser.add_argument("--data_folder", type=str, required=True, help="Directory containing official N-CMAPSS HDF5 files.")
     parser.add_argument("--dataset_choice", type=int, required=True, choices=range(len(DATASET_LIST)))
-    parser.add_argument("--cruise_mask_path", type=str, default=None, help="Exported common-altitude cruise-mask HDF5.")
+    parser.add_argument("--cruise_mask_path", type=str, default=None, help="Exported CPM-N-CMAPSS HDF5 mask.")
     parser.add_argument("--window_size", type=int, default=256)
     parser.add_argument("--stride", type=int, default=10)
-    parser.add_argument("--max_rul", type=int, required=True, help="Dataset-specific eta5 RUL cap.")
+    parser.add_argument("--max_rul", type=int, required=True, help="Dataset-wise RUL cap for the selected eta setting.")
 
     parser.add_argument("--model_name", type=str, default="LSTM", choices=MODEL_CHOICES)
     parser.add_argument("--all_channels", type=int, default=18, help="Main benchmark setting uses W + X_s only.")
@@ -351,7 +317,6 @@ def parse_args() -> Namespace:
     parser.add_argument("--warmup_epochs", type=int, default=5)
     parser.add_argument("--min_lr", type=float, default=1e-5)
 
-    parser.add_argument("--device", type=str, default="auto", help="auto, cpu, cuda, or a torch device such as cuda:0.")
     parser.add_argument("--num_workers", type=int, default=2)
     parser.add_argument("--run_name", type=str, required=True)
     parser.add_argument("--logging_dir", type=str, default="./logs")

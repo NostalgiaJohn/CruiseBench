@@ -1,4 +1,4 @@
-# Cruise Mask Reports
+# CPM-N-CMAPSS Reports
 
 This directory is the default output location for:
 
@@ -6,5 +6,5 @@ This directory is the default output location for:
 python tools/cruise_mask/mask_report.py --dataset-dir database --split both
 ```
 
-The CSV reports are generated artifacts for checking detector coverage and are
-not required by the training code.
+The CSV reports are generated artifacts for checking accepted cruising-period
+coverage and are not required by the training code.

@@ -24,7 +24,7 @@ def _decode_name(raw_value) -> str:
 
 
 def _dataset_name_from_path(data_path: pathlib.Path) -> str:
-    """Return DSxx style dataset name stored in the cruise-mask HDF5 table."""
+    """Return the DSxx-style dataset name stored in the CPM-N-CMAPSS HDF5 table."""
     dataset_name = data_path.stem
     prefix = "N-CMAPSS_"
     if dataset_name.startswith(prefix):
@@ -38,13 +38,13 @@ def _fixed_width_bytes(value: str, dtype: np.dtype) -> bytes:
 
 
 class CruiseMaskIndex:
-    """Lookup table for exported common-altitude cruise intervals.
+    """Lookup table for exported common-altitude cruising-period intervals.
 
-    The mask file stores one interval per detected ``(dataset, split, unit,
+    The mask file stores one accepted interval per ``(dataset, split, unit,
     cycle)``. Interval boundaries are cycle-local sample indices, and the end
     index is inclusive. Keeping the lookup explicit makes the training data flow
     easy to audit: raw rows are loaded first, then only rows inside the exported
-    cruise interval survive.
+    cruising period survive.
     """
 
     def __init__(self, hdf5_path: pathlib.Path, dataset: str, split: str) -> None:
@@ -68,7 +68,7 @@ class CruiseMaskIndex:
             if method and method != "common_altitude":
                 raise ValueError(
                     f"{self.hdf5_path} was produced by method={method!r}; "
-                    "this release expects the common_altitude cruise mask."
+                    "this release expects the common_altitude CPM-N-CMAPSS mask."
                 )
 
             rows = hdf["cycles"][()]
@@ -92,7 +92,7 @@ class CruiseMaskIndex:
 
 
 class Data_Loader:
-    """Load N-CMAPSS data, apply cruise masks, and build fixed-length windows."""
+    """Load N-CMAPSS data, apply CPM-N-CMAPSS, and build cruise-stage windows."""
 
     def __init__(
         self,
@@ -183,7 +183,7 @@ class Data_Loader:
 
         data_df = self._filter_to_cruise_mask(data_df, split=split)
         if data_df.empty:
-            raise ValueError(f"No common-altitude cruise samples for {self.dataset_name} {split} split.")
+            raise ValueError(f"No common-altitude cruising-period samples for {self.dataset_name} {split} split.")
 
         if fit_scaler:
             data_df.loc[:, feature_cols] = self.global_scaler.fit_transform(data_df[feature_cols])
@@ -221,7 +221,7 @@ class Data_Loader:
         if not samples:
             raise ValueError(
                 f"No {split} windows for {self.dataset_name}; "
-                "reduce --window_size or regenerate the cruise mask."
+                "reduce --window_size or regenerate the CPM-N-CMAPSS mask."
             )
 
         return np.stack(samples).astype(np.float32), np.asarray(labels, dtype=np.float32)

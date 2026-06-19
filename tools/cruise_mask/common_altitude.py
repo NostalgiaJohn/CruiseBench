@@ -1,6 +1,6 @@
-"""Common-altitude cruising-period detector for CruiseBench.
+"""Common-altitude cruising-period method for CPM-N-CMAPSS.
 
-The detector is intentionally narrow: CruiseBench open-sources only the
+The method is intentionally narrow: CruiseBench open-sources only the
 ``common_altitude`` mask-generation method used by the released mask.  It reads
 cycle-local altitude traces, finds long high-altitude plateaus that repeatedly
 occupy the same altitude bin, and returns a boolean sample mask for each cycle.
@@ -34,7 +34,7 @@ DATASET_NAMES = {
 
 @dataclass(frozen=True)
 class CommonAltitudeProfile:
-    """Fixed detector settings for the released CruiseBench mask."""
+    """Fixed common-altitude settings for the released CPM-N-CMAPSS mask."""
 
     profile_name: str = "common_altitude"
     method: str = "common_altitude"
@@ -55,7 +55,7 @@ DEFAULT_PROFILE = CommonAltitudeProfile()
 
 
 def profile_to_hdf5_attrs(profile: CommonAltitudeProfile = DEFAULT_PROFILE) -> dict:
-    """Return detector settings as flat attributes for the exported HDF5 file."""
+    """Return method settings as flat attributes for the exported HDF5 file."""
 
     return asdict(profile)
 
@@ -107,11 +107,11 @@ def split_names(split: str) -> list[str]:
 
 
 def load_altitude_frame(filepath, split: str) -> pd.DataFrame:
-    """Load only the columns required by the cruise detector.
+    """Load only the columns required by the common-altitude method.
 
-    The detector needs unit, cycle, flight class, and altitude.  ``sample`` is
-    reconstructed as a cycle-local counter because the mask stores local sample
-    indices rather than raw HDF5 row positions.
+    The method needs unit, cycle, flight class, and altitude.  ``sample`` is
+    reconstructed as a cycle-local counter because CPM-N-CMAPSS stores local
+    sample indices rather than raw HDF5 row positions.
     """
 
     with h5py.File(filepath, "r") as hdf:
@@ -192,7 +192,7 @@ def detect_common_altitude_mask(
     cycle_df: pd.DataFrame,
     profile: CommonAltitudeProfile = DEFAULT_PROFILE,
 ) -> pd.Series:
-    """Detect the cruising period in one cycle.
+    """Return the accepted cruising-period mask for one cycle.
 
     The method follows the released mask profile:
 
@@ -277,7 +277,7 @@ def filter_to_common_altitude_cruise(
     df: pd.DataFrame,
     profile: CommonAltitudeProfile = DEFAULT_PROFILE,
 ) -> pd.DataFrame:
-    """Return rows inside the detected common-altitude cruise interval."""
+    """Return rows inside the accepted common-altitude cruising period."""
 
     cruise_mask = pd.Series(False, index=df.index)
     for _, cycle_df in df.groupby(["unit", "cycle"], sort=False):

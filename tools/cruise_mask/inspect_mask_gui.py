@@ -1,4 +1,4 @@
-"""Interactive GUI for inspecting the common-altitude cruise mask."""
+"""Interactive GUI for inspecting the common-altitude CPM-N-CMAPSS mask."""
 
 import argparse
 import threading
@@ -169,7 +169,7 @@ class CruiseMaskInspector(ctk.CTk):
 
         self.top_controls = ctk.CTkFrame(self.left_panel)
         self.top_controls.grid(row=0, column=0, sticky="ew", padx=10, pady=10)
-        self.sidebar = ctk.CTkScrollableFrame(self.left_panel, label_text="Common-Altitude Detector")
+        self.sidebar = ctk.CTkScrollableFrame(self.left_panel, label_text="Common-Altitude Method")
         self.sidebar.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
 
         self.plot_frame = ctk.CTkFrame(self)
@@ -307,7 +307,7 @@ class CruiseMaskInspector(ctk.CTk):
             "max_gap_samples": "Max gap samples",
         }
 
-        ctk.CTkLabel(self.sidebar, text="Detector parameters", font=ctk.CTkFont(weight="bold")).pack(
+        ctk.CTkLabel(self.sidebar, text="Method parameters", font=ctk.CTkFont(weight="bold")).pack(
             fill="x", padx=10, pady=(8, 4)
         )
         for key, value in values.items():
@@ -535,7 +535,13 @@ class CruiseMaskInspector(ctk.CTk):
         if mask.any():
             cruise_df = cycle_df.loc[mask]
             ax.axvspan(cruise_df["sample"].min(), cruise_df["sample"].max(), color="#f4a261", alpha=0.18)
-            ax.plot(cruise_df["sample"], cruise_df["alt"], color="#d95f02", linewidth=2.2, label="detected cruise")
+            ax.plot(
+                cruise_df["sample"],
+                cruise_df["alt"],
+                color="#d95f02",
+                linewidth=2.2,
+                label="accepted cruising period",
+            )
         ax.set_ylabel("Altitude (ft)")
         ax.grid(True, alpha=0.25)
         ax.legend(loc="best")
@@ -556,12 +562,12 @@ class CruiseMaskInspector(ctk.CTk):
         if mask.any():
             cruise_df = cycle_df.loc[mask]
             status = (
-                f"{int(mask.sum())}/{len(cycle_df)} samples, "
+                f"accepted {int(mask.sum())}/{len(cycle_df)} samples, "
                 f"std {cruise_df['alt'].std(ddof=0):.1f} ft, "
                 f"range {cruise_df['alt'].max() - cruise_df['alt'].min():.1f} ft"
             )
         else:
-            status = "not detected"
+            status = "not accepted"
         fig.suptitle(
             f"{dataset_name} {split_index.split.upper()} | Unit {unit} Cycle {cycle} | "
             f"Fc {flight_class} | common_altitude | {status}"
@@ -606,7 +612,7 @@ class CruiseMaskInspector(ctk.CTk):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Inspect the CruiseBench common-altitude cruise mask.")
+    parser = argparse.ArgumentParser(description="Inspect the CPM-N-CMAPSS common-altitude mask.")
     parser.add_argument("--dataset-dir", default=str(DEFAULT_DATASET_DIR))
     return parser.parse_args()
 

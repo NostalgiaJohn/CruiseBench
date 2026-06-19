@@ -1,4 +1,4 @@
-"""Write CSV summaries for the common-altitude cruise-mask detector."""
+"""Write CSV summaries for the common-altitude cruising-period method."""
 
 import argparse
 from pathlib import Path
@@ -107,7 +107,7 @@ def summarize_dataset(filepath, splits) -> tuple[str, pd.DataFrame, pd.DataFrame
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Summarize common-altitude cruise detection by cycle.")
+    parser = argparse.ArgumentParser(description="Summarize common-altitude cruising-period acceptance by cycle.")
     parser.add_argument("--dataset-dir", default="database")
     parser.add_argument("--dataset", action="append")
     parser.add_argument("--split", choices=["dev", "test", "both"], default="both")
